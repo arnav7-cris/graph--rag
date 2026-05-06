@@ -1,0 +1,15 @@
+[project]
+name = "healthcare-graphrag-real"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "google-genai>=1.75.0",
+    "google-generativeai>=0.8.6",
+    "pandas>=3.0.2",
+    "python-dotenv>=1.2.2",
+    "pytigergraph>=2.0.3",
+    "pyvis>=0.3.2",
+    "streamlit>=1.57.0",
+]
