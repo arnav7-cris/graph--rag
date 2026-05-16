@@ -29,8 +29,8 @@ from graphrag.retriever import retrieve_super_context
 ENV_PATH = os.path.join(os.path.dirname(__file__), "..", "..", "config", ".env")
 load_dotenv(ENV_PATH)
 
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-client = genai.Client(api_key=GEMINI_API_KEY)
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GROK_API_KEY")
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
 
 # ── Clinical System Prompt (Gemini's Persona) ──────────────────────────────────
 SYSTEM_PROMPT = """
@@ -104,23 +104,12 @@ Generate a structured Markdown report with these exact sections:
 
     # ── Step 3: Send to Gemini and get report (with Fallback) ────────────────
     print(f"  [2/2] Sending to Gemini for synthesis...")
-    try:
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=SYSTEM_PROMPT,
-                temperature=0.2,
-            ),
-        )
-        report = response.text
-    except Exception as e:
-        error_msg = str(e).lower()
-        if "429" in error_msg or "quota" in error_msg or "exhausted" in error_msg:
-            print("  [WARNING] Gemini API Quota Exhausted! Using Mock Fallback Report for Demo.")
-            report = f"""
-> **[SYSTEM ALERT]** The Google Gemini API Free Tier Quota is currently exhausted for this region/account. 
-> *The report below is a dynamically generated offline fallback based on the GraphRAG Context.*
+    token_usage = {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0}
+
+    if client is None:
+        print("  [WARNING] Gemini/Grok API key is not configured. Using offline fallback report for demo.")
+        report = f"""
+> **[SYSTEM ALERT]** Gemini/Grok API key is not configured. This response is an offline fallback demo report.
 
 ## Safety Status
 **{"✅ PROVISIONALLY SAFE" if is_safe else "❌ UNSAFE - FDA WARNING FOUND"}**
@@ -129,7 +118,7 @@ Generate a structured Markdown report with these exact sections:
 Patient **{patient_id}** is currently admitted with a primary diagnosis of **{super_context_text.split('CURRENT DIAGNOSES')[1].split('CURRENT')[0].replace('(from TigerGraph):', '').strip()}**. They are currently recorded as taking {len(drug_warnings)} interacting medications. 
 
 ## Drug Interaction Analysis
-{"No known severe FDA interactions were found in the OpenFDA knowledge graph for **" + proposed_drug + "** with the patient's current active medications." if is_safe else "**CRITICAL WARNING:** " + proposed_drug + " interacts dangerously with the patient's current medications. Do not prescribe without attending physician override."}
+{"No known severe FDA interactions were found in the OpenFDA knowledge graph for **" + str(proposed_drug or 'any medication') + "** with the patient's current active medications." if is_safe else "**CRITICAL WARNING:** " + str(proposed_drug or 'the medication') + " interacts dangerously with the patient's current medications. Do not prescribe without attending physician override."}
 
 ## Nursing Care Plan (Key Actions)
 Based on the extracted textbook guidelines for the patient's primary diagnosis, nursing staff must:
@@ -144,8 +133,58 @@ Standard clinical precautions apply. Monitor vitals every 4 hours.
 ## AI Advisory Disclaimer
 *This is an AI-assisted advisory generated via Healthcare GraphRAG. It is NOT a substitute for a licensed physician's clinical judgment.*
 """
-        else:
-            return {"report": f"**API Error:** {str(e)}", "safe": False, "super_context": super_context_text, "drug_warnings": drug_warnings}
+    else:
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.2,
+                ),
+            )
+            report = response.text
+            
+            if hasattr(response, 'usage_metadata') and response.usage_metadata:
+                token_usage = {
+                    "promptTokens": response.usage_metadata.prompt_token_count,
+                    "completionTokens": response.usage_metadata.candidates_token_count,
+                    "totalTokens": response.usage_metadata.total_token_count
+                }
+                
+        except Exception as e:
+            token_usage = {"promptTokens": 0, "completionTokens": 0, "totalTokens": 0}
+            error_msg = str(e).lower()
+            if "429" in error_msg or "quota" in error_msg or "exhausted" in error_msg:
+                print("  [WARNING] Gemini API Quota Exhausted! Using Mock Fallback Report for Demo.")
+                report = f"""
+> **[SYSTEM ALERT]** The Google Gemini API Free Tier Quota is currently exhausted for this region/account. 
+> *The report below is a dynamically generated offline fallback based on the GraphRAG Context.*
+
+## Safety Status
+**{"✅ PROVISIONALLY SAFE" if is_safe else "❌ UNSAFE - FDA WARNING FOUND"}**
+
+## Patient Summary
+Patient **{patient_id}** is currently admitted with a primary diagnosis of **{super_context_text.split('CURRENT DIAGNOSES')[1].split('CURRENT')[0].replace('(from TigerGraph):', '').strip()}**. They are currently recorded as taking {len(drug_warnings)} interacting medications. 
+
+## Drug Interaction Analysis
+{"No known severe FDA interactions were found in the OpenFDA knowledge graph for **" + str(proposed_drug or 'any medication') + "** with the patient's current active medications." if is_safe else "**CRITICAL WARNING:** " + str(proposed_drug or 'the medication') + " interacts dangerously with the patient's current medications. Do not prescribe without attending physician override."}
+
+## Nursing Care Plan (Key Actions)
+Based on the extracted textbook guidelines for the patient's primary diagnosis, nursing staff must:
+1. Ensure strict adherence to the prescribed dietary and medication regimen.
+2. Monitor closely for signs of neuropathy or loss of tactile sensation to prevent faster healing.
+3. If wound care is required, avoid tightly packing the wound cavity to promote faster healing.
+4. Assess for social support deficits and perceived barriers to self-health management.
+
+## Clinical Precautions
+Standard clinical precautions apply. Monitor vitals every 4 hours.
+
+## AI Advisory Disclaimer
+*This is an AI-assisted advisory generated via Healthcare GraphRAG. It is NOT a substitute for a licensed physician's clinical judgment.*
+"""
+            else:
+                return {"report": f"**API Error:** {str(e)}", "safe": False, "super_context": super_context_text, "drug_warnings": drug_warnings, "metrics": token_usage}
 
     print("  [SUCCESS] Clinical report generated!\n")
 
@@ -154,6 +193,7 @@ Standard clinical precautions apply. Monitor vitals every 4 hours.
         "super_context" : super_context_text,
         "drug_warnings" : drug_warnings,
         "safe"          : is_safe,
+        "metrics"       : token_usage
     }
 
 # ── Quick Test ─────────────────────────────────────────────────────────────────
